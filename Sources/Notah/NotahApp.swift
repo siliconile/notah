@@ -1,6 +1,44 @@
 import AppKit
 import Carbon
+import ServiceManagement
 import SwiftUI
+
+final class LaunchAtLogin: ObservableObject {
+    static let shared = LaunchAtLogin()
+    @Published private(set) var isEnabled = false
+    @Published var statusMessage: String?
+
+    private init() {
+        refresh()
+    }
+
+    func refresh() {
+        let status = SMAppService.mainApp.status
+        isEnabled = (status == .enabled || status == .requiresApproval)
+    }
+
+    func toggle() {
+        setEnabled(!isEnabled)
+    }
+
+    func setEnabled(_ enable: Bool) {
+        statusMessage = nil
+        do {
+            if enable {
+                try SMAppService.mainApp.register()
+                if SMAppService.mainApp.status == .requiresApproval {
+                    statusMessage = L10n.shared.launchAtLoginApproval
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+        } catch {
+            statusMessage = error.localizedDescription
+        }
+        refresh()
+    }
+}
 
 extension Notification.Name {
     static let notahNewNote = Self("Notah.NewNote")
@@ -82,7 +120,11 @@ private final class EdgeHandleNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        let tabWidth: CGFloat = hovered ? 7 : 4.5
+        // Subtle 1% alpha fill ensures macOS WindowServer delivers clicks across the full hit box.
+        NSColor.black.withAlphaComponent(0.01).setFill()
+        bounds.fill()
+
+        let tabWidth: CGFloat = hovered ? 4 : 2
         let tabHeight: CGFloat = hovered ? 84 : 70
         let top = (bounds.height - tabHeight) / 2
         let radius: CGFloat = tabWidth / 2
@@ -92,14 +134,14 @@ private final class EdgeHandleNSView: NSView {
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
 
         let fill = hovered
-            ? NSColor(srgbRed: 0.85, green: 0.60, blue: 0.24, alpha: 0.96)
-            : NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 0.72)
+            ? NSColor(srgbRed: 0.22, green: 0.24, blue: 0.27, alpha: 0.94)
+            : NSColor(srgbRed: 0.14, green: 0.15, blue: 0.18, alpha: 0.68)
         fill.setFill()
         path.fill()
 
         let stroke = hovered
-            ? NSColor.white.withAlphaComponent(0.45)
-            : NSColor(srgbRed: 0.96, green: 0.95, blue: 0.92, alpha: 0.42)
+            ? NSColor.white.withAlphaComponent(0.38)
+            : NSColor.white.withAlphaComponent(0.22)
         stroke.setStroke()
         path.lineWidth = 1
         path.stroke()
@@ -124,6 +166,7 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private var activeScreen: NSScreen?
     private var isAnimatingOut = false
     private var isPanelOpen = false
+    private var isResizingPanel = false
     private var autoHideOnDeactivate = true
     private var edgeHandleEnabled = true
 
@@ -162,7 +205,7 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     func applicationDidResignActive(_ notification: Notification) {
         if vault.contents != nil { vault.lock() }
-        if autoHideOnDeactivate, isPanelOpen, !vault.busy, NSApp.modalWindow == nil, panel?.attachedSheet == nil {
+        if autoHideOnDeactivate, isPanelOpen, !isResizingPanel, !vault.busy, NSApp.modalWindow == nil, panel?.attachedSheet == nil {
             hidePanel(animated: true)
         }
     }
@@ -208,6 +251,10 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let edgeItem = command(l10n.isArabic ? "إظهار شريط الفتح الجانبي" : "Show Right-Edge Handle", #selector(toggleEdgeHandle))
         edgeItem.state = edgeHandleEnabled ? .on : .off
         menu.addItem(edgeItem)
+        LaunchAtLogin.shared.refresh()
+        let loginItem = command(l10n.launchAtLoginTitle, #selector(toggleLaunchAtLogin))
+        loginItem.state = LaunchAtLogin.shared.isEnabled ? .on : .off
+        menu.addItem(loginItem)
         menu.addItem(command(l10n.isArabic ? "التبديل إلى English" : "Switch to العربية", #selector(toggleLanguage)))
         menu.addItem(.separator())
         menu.addItem(command(l10n.isArabic ? "اختيار مجلد iCloud Drive…" : "Choose iCloud Drive Folder…", #selector(configureSync)))
@@ -234,6 +281,13 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
 
     @objc private func toggleLanguage() {
         L10n.shared.toggle()
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        LaunchAtLogin.shared.toggle()
+        if let message = LaunchAtLogin.shared.statusMessage {
+            notes.status = message
+        }
     }
 
     @objc private func togglePanel() {
@@ -318,7 +372,8 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
             notes: notes,
             vault: vault,
             close: { [weak self] in self?.hidePanel(animated: true) },
-            onResizeWidth: { [weak self] delta in self?.resizePanel(deltaWidth: delta) }
+            onResizeWidth: { [weak self] delta in self?.resizePanel(deltaWidth: delta) },
+            onResizeStateChange: { [weak self] resizing in self?.isResizingPanel = resizing }
         )
         let hosting = NSHostingView(rootView: rootView)
         hosting.wantsLayer = true
@@ -406,7 +461,7 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
     private func ensureEdgeHandle() -> EdgeHandlePanel {
         if let edgeHandle { return edgeHandle }
         let handle = EdgeHandlePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 10, height: 96),
+            contentRect: NSRect(x: 0, y: 0, width: 6, height: 96),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -418,7 +473,7 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         handle.hidesOnDeactivate = false
         handle.level = .statusBar
         handle.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let view = EdgeHandleNSView(frame: NSRect(x: 0, y: 0, width: 10, height: 96))
+        let view = EdgeHandleNSView(frame: NSRect(x: 0, y: 0, width: 6, height: 96))
         view.toolTip = L10n.shared.isArabic ? "فتح نوتة (⌃⌥⌘ Space)" : "Open Notah (⌃⌥⌘ Space)"
         view.onOpen = { [weak self] in
             self?.showPanel(animated: true)
@@ -432,7 +487,7 @@ private final class NotahDelegate: NSObject, NSApplicationDelegate, NSWindowDele
         let handle = ensureEdgeHandle()
         let visible = screen.visibleFrame
         let height: CGFloat = 96
-        let width: CGFloat = 10
+        let width: CGFloat = 6
         let frame = NSRect(
             x: visible.maxX - width,
             y: visible.midY - height / 2,

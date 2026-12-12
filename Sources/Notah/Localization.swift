@@ -65,6 +65,8 @@ final class L10n: ObservableObject {
     var noteColor: String { isArabic ? "لون الملاحظة" : "Note Color" }
     var moveToFolder: String { isArabic ? "نقل إلى مجلد" : "Move to Folder" }
     var deleteNote: String { isArabic ? "حذف الملاحظة…" : "Delete Note…" }
+    var copyNote: String { isArabic ? "نسخ نص الملاحظة" : "Copy Note Text" }
+    var copied: String { isArabic ? "تم النسخ" : "Copied" }
     var toggleMarkup: String { isArabic ? "إظهار/إخفاء علامات Markdown (⇧⌘R)" : "Toggle Markdown Markup (⇧⌘R)" }
 
     // Folder Actions
@@ -83,6 +85,10 @@ final class L10n: ObservableObject {
     var onThisMac: String { isArabic ? "على هذا الماك" : "On this Mac" }
     var chooseIcloudHint: String { isArabic ? "اختر نفس مجلد iCloud Drive على كل جهاز ماك" : "Choose the same folder in iCloud Drive on each Mac" }
     var languageTitle: String { isArabic ? "اللغة والاتجاه" : "Language & Direction" }
+    var launchAtLoginTitle: String { isArabic ? "التشغيل عند بدء النظام" : "Launch at Login" }
+    var launchAtLoginOn: String { isArabic ? "مفعّل" : "Enabled" }
+    var launchAtLoginOff: String { isArabic ? "معطّل" : "Off" }
+    var launchAtLoginApproval: String { isArabic ? "يرجى السماح لتطبيق نوتة من إعدادات النظام ← عناصر تسجيل الدخول." : "Please allow Notah in System Settings → Login Items." }
 
     // Dialogs
     var namePlaceholder: String { isArabic ? "الاسم" : "Name" }

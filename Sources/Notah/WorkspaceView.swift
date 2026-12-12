@@ -130,22 +130,28 @@ struct IconButton: View {
 
 private struct LeftEdgeResizeHandle: NSViewRepresentable {
     var onDragDelta: (CGFloat) -> Void
+    var onResizeStateChange: (Bool) -> Void = { _ in }
 
     func makeNSView(context: Context) -> ResizeGripNSView {
         let view = ResizeGripNSView()
         view.onDragDelta = onDragDelta
+        view.onResizeStateChange = onResizeStateChange
         return view
     }
 
     func updateNSView(_ nsView: ResizeGripNSView, context: Context) {
         nsView.onDragDelta = onDragDelta
+        nsView.onResizeStateChange = onResizeStateChange
     }
 
     final class ResizeGripNSView: NSView {
         var onDragDelta: ((CGFloat) -> Void)?
+        var onResizeStateChange: ((Bool) -> Void)?
         private var lastMouseX: CGFloat = 0
         private var tracking: NSTrackingArea?
         private var hovering = false { didSet { needsDisplay = true } }
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -175,6 +181,7 @@ private struct LeftEdgeResizeHandle: NSViewRepresentable {
         }
 
         override func mouseDown(with event: NSEvent) {
+            onResizeStateChange?(true)
             lastMouseX = NSEvent.mouseLocation.x
         }
 
@@ -187,13 +194,24 @@ private struct LeftEdgeResizeHandle: NSViewRepresentable {
             }
         }
 
+        override func mouseUp(with event: NSEvent) {
+            onResizeStateChange?(false)
+        }
+
         override func draw(_ dirtyRect: NSRect) {
             super.draw(dirtyRect)
+            // Keep alpha > 0 across the full resize strip so clicks never pass through to windows behind.
+            NSColor.black.withAlphaComponent(0.01).setFill()
+            bounds.fill()
+
             guard hovering else { return }
-            let pill = NSRect(x: 2, y: bounds.midY - 30, width: 4, height: 60)
+            let pill = NSRect(x: 3, y: bounds.midY - 28, width: 4, height: 56)
             let path = NSBezierPath(roundedRect: pill, xRadius: 2, yRadius: 2)
-            NSColor(srgbRed: 0.85, green: 0.60, blue: 0.24, alpha: 0.85).setFill()
+            NSColor(srgbRed: 0.22, green: 0.24, blue: 0.27, alpha: 0.90).setFill()
             path.fill()
+            NSColor.white.withAlphaComponent(0.32).setStroke()
+            path.lineWidth = 0.8
+            path.stroke()
         }
     }
 }
@@ -202,8 +220,10 @@ struct WorkspaceView: View {
     @ObservedObject var notes: NotesStore
     @ObservedObject var vault: VaultStore
     @ObservedObject private var l10n = L10n.shared
+    @ObservedObject private var launchAtLogin = LaunchAtLogin.shared
     var close: () -> Void
     var onResizeWidth: (CGFloat) -> Void = { _ in }
+    var onResizeStateChange: (Bool) -> Void = { _ in }
 
     private enum PanelPage {
         case notes, folders, vault
@@ -225,8 +245,8 @@ struct WorkspaceView: View {
     var body: some View {
         // Keep the resize grip physically on the left edge of the right-docked panel regardless of RTL.
         HStack(spacing: 0) {
-            LeftEdgeResizeHandle(onDragDelta: onResizeWidth)
-                .frame(width: 8)
+            LeftEdgeResizeHandle(onDragDelta: onResizeWidth, onResizeStateChange: onResizeStateChange)
+                .frame(width: 10)
                 .frame(maxHeight: .infinity)
 
             VStack(spacing: 10) {
@@ -529,167 +549,153 @@ struct WorkspaceView: View {
     }
 
     private var foldersStack: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(spacing: 10) {
-                VStack(spacing: 4) {
-                    folderCardRow(l10n.allNotes, symbol: "rectangle.stack", count: notes.notes.count, scope: .all)
-                    folderCardRow(l10n.inbox, symbol: "tray", count: inboxCount, scope: .inbox)
-                        .onDrop(of: [noteDrag], isTargeted: nil) { dropRecord($0) { notes.move($0, to: nil) } }
-                }
-                .padding(8)
-                .background(chromeCardBackground(radius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(NotahTheme.chromeBorder))
-                .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 4)
+        VStack(spacing: 10) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 10) {
+                    VStack(spacing: 4) {
+                        folderCardRow(l10n.allNotes, symbol: "rectangle.stack", count: notes.notes.count, scope: .all)
+                        folderCardRow(l10n.inbox, symbol: "tray", count: inboxCount, scope: .inbox)
+                            .onDrop(of: [noteDrag], isTargeted: nil) { dropRecord($0) { notes.move($0, to: nil) } }
+                    }
+                    .padding(8)
+                    .background(chromeCardBackground(radius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(NotahTheme.chromeBorder))
+                    .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 4)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(l10n.folders)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(NotahTheme.chromeMuted)
-                        Spacer()
-                        Button {
-                            namePrompt = NamePrompt()
-                        } label: {
-                            Label(l10n.newLabel, systemImage: "plus")
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(l10n.folders)
                                 .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(NotahTheme.accent)
+                                .foregroundStyle(NotahTheme.chromeMuted)
+                            Spacer()
+                            Button {
+                                namePrompt = NamePrompt()
+                            } label: {
+                                Label(l10n.newLabel, systemImage: "plus")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(NotahTheme.accent)
+                            }
+                            .buttonStyle(.plain)
+                            .pointingHandCursor()
                         }
-                        .buttonStyle(.plain)
-                        .pointingHandCursor()
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.top, 4)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 4)
 
-                    if notes.folders.isEmpty {
-                        Text(l10n.noFoldersYet)
-                            .font(.system(size: 12))
-                            .foregroundStyle(NotahTheme.chromeMuted)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                    } else {
-                        ForEach(notes.folders) { folder in
-                            folderCardRow(
-                                folder.displayTitle,
-                                symbol: folder.pinned ? "pin.fill" : "folder.fill",
-                                count: notes.notes.filter { $0.folder == folder.id }.count,
-                                scope: .folder(folder.id)
-                            )
-                            .onDrag { provider(folder.id) }
-                            .onDrop(of: [noteDrag], isTargeted: nil) { items in
-                                dropRecord(items) { id in
-                                    if notes.records[id]?.kind == .folder { notes.reorder(id, before: folder.id) }
-                                    else { notes.move(id, to: folder.id) }
+                        if notes.folders.isEmpty {
+                            Text(l10n.noFoldersYet)
+                                .font(.system(size: 12))
+                                .foregroundStyle(NotahTheme.chromeMuted)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                        } else {
+                            ForEach(notes.folders) { folder in
+                                folderCardRow(
+                                    folder.displayTitle,
+                                    symbol: folder.pinned ? "pin.fill" : "folder.fill",
+                                    count: notes.notes.filter { $0.folder == folder.id }.count,
+                                    scope: .folder(folder.id)
+                                )
+                                .onDrag { provider(folder.id) }
+                                .onDrop(of: [noteDrag], isTargeted: nil) { items in
+                                    dropRecord(items) { id in
+                                        if notes.records[id]?.kind == .folder { notes.reorder(id, before: folder.id) }
+                                        else { notes.move(id, to: folder.id) }
+                                    }
+                                }
+                                .contextMenu {
+                                    Button(folder.pinned ? l10n.unpinFolder : l10n.pinFolder) {
+                                        notes.update(folder.id) { $0.pinned.toggle() }
+                                    }
+                                    Button(l10n.renameFolder) { namePrompt = NamePrompt(record: folder) }
+                                    Divider()
+                                    Button(l10n.deleteFolder, role: .destructive) { pendingDeletion = folder }
                                 }
                             }
-                            .contextMenu {
-                                Button(folder.pinned ? l10n.unpinFolder : l10n.pinFolder) {
-                                    notes.update(folder.id) { $0.pinned.toggle() }
-                                }
-                                Button(l10n.renameFolder) { namePrompt = NamePrompt(record: folder) }
-                                Divider()
-                                Button(l10n.deleteFolder, role: .destructive) { pendingDeletion = folder }
-                            }
                         }
                     }
-                }
-                .padding(8)
-                .background(chromeCardBackground(radius: 16))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(NotahTheme.chromeBorder))
-                .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 4)
-
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) { page = .vault }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(NotahTheme.accent)
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(l10n.encryptedVault)
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundStyle(NotahTheme.chromeInk)
-                            Text(vault.contents == nil ? l10n.vaultLockedSubtitle : l10n.vaultUnlockedSubtitle)
-                                .font(.system(size: 11))
-                                .foregroundStyle(NotahTheme.chromeMuted)
-                        }
-                        Spacer()
-                        Image(systemName: l10n.isArabic ? "chevron.left" : "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(NotahTheme.chromeMuted)
-                    }
-                    .padding(12)
+                    .padding(8)
                     .background(chromeCardBackground(radius: 16))
                     .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(NotahTheme.chromeBorder))
-                    .shadow(color: .black.opacity(0.22), radius: 8, x: 0, y: 3)
+                    .shadow(color: .black.opacity(0.24), radius: 10, x: 0, y: 4)
                 }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-
-                Button { notes.chooseLibrary() } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.triangle.2.circlepath.icloud.fill")
-                            .font(.system(size: 15))
-                            .foregroundStyle(NotahTheme.accent)
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(l10n.icloudSync)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(NotahTheme.chromeInk)
-                            Text(notes.libraryName == "On this Mac" ? l10n.onThisMac : notes.libraryName)
-                                .font(.system(size: 11))
-                                .foregroundStyle(NotahTheme.chromeMuted)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(NotahTheme.chromeMuted)
-                    }
-                    .padding(12)
-                    .background(chromeCardBackground(radius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(NotahTheme.chromeBorder))
-                    .shadow(color: .black.opacity(0.20), radius: 8, x: 0, y: 3)
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-                .help(l10n.chooseIcloudHint)
-
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) { l10n.toggle() }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "globe")
-                            .font(.system(size: 14))
-                            .foregroundStyle(NotahTheme.accent)
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(l10n.languageTitle)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(NotahTheme.chromeInk)
-                            Text(l10n.language.displayName)
-                                .font(.system(size: 11))
-                                .foregroundStyle(NotahTheme.chromeMuted)
-                        }
-                        Spacer()
-                        Text(l10n.language.switchLabel)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(NotahTheme.accent)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(NotahTheme.accent.opacity(0.16), in: Capsule())
-                    }
-                    .padding(12)
-                    .background(chromeCardBackground(radius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(NotahTheme.chromeBorder))
-                    .shadow(color: .black.opacity(0.20), radius: 8, x: 0, y: 3)
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
+                .padding(.bottom, 6)
             }
-            .padding(.bottom, 12)
+
+            settingsDock
         }
         .environment(\.colorScheme, .dark)
+        .onAppear { launchAtLogin.refresh() }
+    }
+
+    private var settingsDock: some View {
+        let syncLabel = notes.libraryName == "On this Mac" ? l10n.onThisMac : notes.libraryName
+        return HStack(spacing: 14) {
+            dockButton(
+                symbol: vault.contents == nil ? "lock.shield.fill" : "lock.open.fill",
+                active: vault.contents != nil,
+                tooltip: "\(l10n.encryptedVault) (\(vault.contents == nil ? l10n.vaultLockedSubtitle : l10n.vaultUnlockedSubtitle))"
+            ) {
+                withAnimation(.easeOut(duration: 0.16)) { page = .vault }
+            }
+
+            dockButton(
+                symbol: "arrow.triangle.2.circlepath.icloud.fill",
+                active: notes.libraryName != "On this Mac",
+                tooltip: "\(l10n.icloudSync): \(syncLabel)"
+            ) {
+                notes.chooseLibrary()
+            }
+
+            dockButton(
+                symbol: "power",
+                active: launchAtLogin.isEnabled,
+                tooltip: "\(l10n.launchAtLoginTitle): \(launchAtLogin.isEnabled ? l10n.launchAtLoginOn : l10n.launchAtLoginOff)"
+            ) {
+                launchAtLogin.toggle()
+                if let message = launchAtLogin.statusMessage {
+                    notes.status = message
+                }
+            }
+
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) { l10n.toggle() }
+            } label: {
+                Text(l10n.isArabic ? "EN" : "ع")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(NotahTheme.chromeInk)
+                    .frame(width: 38, height: 38)
+                    .background(NotahTheme.chromeSurface, in: Circle())
+                    .overlay(Circle().strokeBorder(NotahTheme.chromeBorder, lineWidth: 0.8))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .pointingHandCursor()
+            .help("\(l10n.languageTitle): \(l10n.language.displayName)")
+            .accessibilityLabel(l10n.languageTitle)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(chromeCardBackground(radius: 26))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(NotahTheme.chromeBorder))
+        .shadow(color: .black.opacity(0.28), radius: 12, x: 0, y: 5)
+    }
+
+    private func dockButton(symbol: String, active: Bool, tooltip: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(active ? NotahTheme.ink : NotahTheme.chromeInk.opacity(0.88))
+                .frame(width: 38, height: 38)
+                .background(active ? NotahTheme.accent : NotahTheme.chromeSurface, in: Circle())
+                .overlay(
+                    Circle().strokeBorder(active ? NotahTheme.accent.opacity(0.6) : NotahTheme.chromeBorder, lineWidth: 0.8)
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .pointingHandCursor()
+        .help(tooltip)
+        .accessibilityLabel(tooltip)
     }
 
     private func chromeCardBackground(radius: CGFloat) -> some View {
@@ -742,6 +748,7 @@ struct WorkspaceView: View {
     }
 
     @ViewBuilder private func noteActions(_ record: NoteRecord) -> some View {
+        Button(l10n.copyNote) { copyNoteText(record) }
         Button(record.pinned ? l10n.unpinNote : l10n.pinNote) { notes.update(record.id) { $0.pinned.toggle() } }
         Button(record.folded ? l10n.unfoldNote : l10n.foldNote) { notes.update(record.id) { $0.folded.toggle() } }
         Menu(l10n.noteColor) {
@@ -813,6 +820,16 @@ struct WorkspaceView: View {
         page = .notes
     }
 
+    private func copyNoteText(_ record: NoteRecord) {
+        let current = notes.records[record.id] ?? record
+        let title = current.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = current.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = [title, body].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard !text.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     private func addNote() {
         openNotesPage()
         query = ""
@@ -832,6 +849,7 @@ private struct NoteCardView: View {
     @State private var editorHeight: CGFloat = 68
     @State private var hovered = false
     @State private var showColorPalette = false
+    @State private var justCopied = false
     @FocusState private var titleFocused: Bool
 
     private static let timestampFormatter: DateFormatter = {
@@ -842,33 +860,29 @@ private struct NoteCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if record.folded {
-                Button {
-                    notes.update(record.id) { $0.folded = false }
-                    onSelect()
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(record.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? l10n.untitledNote : record.title)
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(NotahTheme.ink)
-                            .lineLimit(1)
-                        if record.pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 9))
-                                .foregroundStyle(NotahTheme.ink.opacity(0.5))
+            HStack(spacing: 6) {
+                if record.folded {
+                    Button {
+                        notes.update(record.id) { $0.folded = false }
+                        onSelect()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(record.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? l10n.untitledNote : record.title)
+                                .font(.system(size: 15.5, weight: .bold))
+                                .foregroundStyle(NotahTheme.ink)
+                                .lineLimit(1)
+                            if record.pinned {
+                                Image(systemName: "pin.fill")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(NotahTheme.ink.opacity(0.5))
+                            }
+                            Spacer(minLength: 0)
                         }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(NotahTheme.ink.opacity(0.5))
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .pointingHandCursor()
-            } else {
-                HStack(spacing: 6) {
+                    .buttonStyle(.plain)
+                    .pointingHandCursor()
+                } else {
                     TextField(l10n.untitledNote, text: Binding(
                         get: { notes.records[record.id]?.title ?? record.title },
                         set: { value in notes.update(record.id) { $0.title = value } }
@@ -890,6 +904,27 @@ private struct NoteCardView: View {
                     }
                 }
 
+                Button {
+                    notes.update(record.id) { $0.folded.toggle() }
+                    if record.folded { onSelect() }
+                } label: {
+                    Image(systemName: record.folded ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(NotahTheme.ink.opacity(0.55))
+                        .frame(width: 24, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.black.opacity(hovered ? 0.06 : 0.0))
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .pointingHandCursor()
+                .help(record.folded ? l10n.unfoldNote : l10n.foldNote)
+                .accessibilityLabel(record.folded ? l10n.unfoldNote : l10n.foldNote)
+            }
+
+            if !record.folded {
                 MarkdownEditor(
                     text: Binding(
                         get: { notes.records[record.id]?.body ?? record.body },
@@ -897,6 +932,7 @@ private struct NoteCardView: View {
                     ),
                     showMarkup: notes.showMarkup,
                     measuredHeight: $editorHeight,
+                    isRTLDefault: l10n.isArabic,
                     onFocus: onSelect
                 )
                 .frame(height: editorHeight)
@@ -917,7 +953,7 @@ private struct NoteCardView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.top, record.folded ? 11 : 13)
+        .padding(.top, 11)
         .padding(.bottom, record.folded ? 11 : 9)
         .background(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -1040,11 +1076,21 @@ private struct NoteCardView: View {
             Spacer(minLength: 2)
 
             HStack(spacing: 1) {
-                footerActionButton(label: l10n.foldNote) {
-                    notes.update(record.id) { $0.folded = true }
+                footerActionButton(label: justCopied ? l10n.copied : l10n.copyNote, active: justCopied) {
+                    let current = notes.records[record.id] ?? record
+                    let title = current.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let body = current.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let full = [title, body].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                    guard !full.isEmpty else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(full, forType: .string)
+                    justCopied = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        justCopied = false
+                    }
                 } content: {
-                    Image(systemName: "chevron.up")
-                        .font(.system(size: 10.5, weight: .bold))
+                    Image(systemName: justCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
                 }
 
                 footerActionButton(label: l10n.deleteNote, action: onDelete) {

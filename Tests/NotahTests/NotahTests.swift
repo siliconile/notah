@@ -94,6 +94,48 @@ final class NotahTests: XCTestCase {
         XCTAssertEqual(editor.string, source)
     }
 
+    func testMarkdownRTLDetectionAndSmartListContinuation() {
+        XCTAssertEqual(MarkdownDocument.paragraphDirection(for: "- أول حاجة", fallback: .leftToRight), .rightToLeft)
+        XCTAssertEqual(MarkdownDocument.paragraphDirection(for: "[ ] مهمة سريعة", fallback: .leftToRight), .rightToLeft)
+        XCTAssertEqual(MarkdownDocument.paragraphDirection(for: "1. خطوة أولى", fallback: .leftToRight), .rightToLeft)
+        XCTAssertEqual(MarkdownDocument.paragraphDirection(for: "- First English item", fallback: .rightToLeft), .leftToRight)
+        XCTAssertEqual(MarkdownDocument.paragraphDirection(for: "- ", fallback: .rightToLeft), .rightToLeft)
+
+        _ = NSApplication.shared
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 350, height: 300))
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+        let editor = MarkdownTextView(frame: NSRect(x: 0, y: 0, width: 350, height: 300), textContainer: container)
+        layout.delegate = editor
+
+        // Bullet continuation & exit on empty bullet
+        editor.string = "- أول نقطة"
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        editor.insertNewline(nil)
+        XCTAssertEqual(editor.string, "- أول نقطة\n- ")
+        editor.insertNewline(nil)
+        XCTAssertEqual(editor.string, "- أول نقطة\n")
+
+        // Numbered list auto-increment
+        editor.string = "1. خطوة"
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        editor.insertNewline(nil)
+        XCTAssertEqual(editor.string, "1. خطوة\n2. ")
+
+        // Todo auto-space after `]` and continuation
+        editor.string = "[ "
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+        editor.insertText("]", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(editor.string, "[ ] ")
+        editor.insertText("أ", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(editor.string, "[ ] أ")
+        XCTAssertEqual(MarkdownDocument.parse(editor.string).tasks.count, 1)
+        editor.insertNewline(nil)
+        XCTAssertEqual(editor.string, "[ ] أ\n[ ] ")
+    }
+
     func testCoordinatedNotesFolderRoundTrip() throws {
         guard ProcessInfo.processInfo.environment["NOTAH_TEST_COORDINATION"] == "1" else {
             throw XCTSkip("Run with NOTAH_TEST_COORDINATION=1 in a normal macOS session to exercise file coordination.")
